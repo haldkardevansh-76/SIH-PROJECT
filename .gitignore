@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.nc
+Oceam_Embed/
+.env
+.DS_Store

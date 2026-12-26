@@ -249,7 +249,6 @@ function handleMapSelection(lat, lon) {
   hideLandWarning();
   updateCoordinates(normLat, normLon);
   if (marker) marker.setLatLng([state.lat, state.lon]);
-  executeInference();
 }
 
 function updateCoordinates(lat, lon) {
@@ -1137,7 +1136,6 @@ function bindEvents() {
       updateCoordinates(lat, lon);
       if (marker) marker.setLatLng([lat, lon]);
       if (map) map.setView([lat, lon], 5);
-      executeInference();
     });
   });
 
@@ -1155,7 +1153,6 @@ function bindEvents() {
     if (marker) marker.setLatLng([state.lat, state.lon]);
     if (map) map.panTo([state.lat, state.lon]);
     updateCoordinates(state.lat, state.lon);
-    executeInference();
   });
 
   document.getElementById('lonInput').addEventListener('change', (e) => {
@@ -1175,14 +1172,12 @@ function bindEvents() {
     if (marker) marker.setLatLng([state.lat, state.lon]);
     if (map) map.panTo([state.lat, state.lon]);
     updateCoordinates(state.lat, state.lon);
-    executeInference();
   });
 
   document.getElementById('dateInput').addEventListener('change', (e) => {
     if (!e.target.value) { showBanner("Invalid date", "Pick a date within the last 92 days to +7 days."); e.target.value = state.date; return; }
     state.date = e.target.value;
     fetchSSTGrid();
-    executeInference();
   });
 
   document.getElementById('runInferenceBtn').addEventListener('click', () => {

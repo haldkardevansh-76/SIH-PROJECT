@@ -415,11 +415,20 @@ function computePhysicsDemoProfile(lat, lon, surface) {
   const absLat = Math.abs(lat);
   const sst = surface.sst;
   const ssh = surface.ssh ?? 0;
-  const mldEstimate = Math.round((25 + absLat * 0.6) * 10) / 10;
+  const wave = surface.waveHeight ?? 0.8;
+  const wavePeriod = surface.wavePeriod ?? 7;
+  const current = surface.currentKmh ?? 0.5;
+  // Demo formula uses every fetched input so different locations/dates
+  // visibly produce different profiles: waves+current deepen mixing,
+  // sea-level height shifts thermocline, longitude sets basin character.
+  const mldEstimate = Math.round(Math.max(12, Math.min(85,
+    18 + absLat * 0.55 + wave * 9 + current * 4)) * 10) / 10;
   const depths = [0.5,5,10,15,20,25,30,35,40,50,60,70,80,90,100,125,150,175,200,225,250,300,350,400,450,500,600,700,800,900,1000,1100,1200,1300,1400,1500,1600,1750,1900,2000];
-  const abyssal = 1.5 + 2.0 * Math.exp(-absLat / 30.0);
-  const zThermo = Math.max(35, Math.min(260, mldEstimate + ssh * 40));
-  const gamma = 0.015 + 0.010 * Math.max(0, Math.cos(lat * Math.PI / 180));
+  const basin = lon < 78 ? 0.35 : (lon > 92 ? -0.25 : 0); // Arabian Sea warmer deep water than Andaman side (demo)
+  const abyssal = 1.5 + 2.0 * Math.exp(-absLat / 30.0) + basin;
+  const zThermo = Math.max(30, Math.min(300, mldEstimate + 45 + ssh * 85 + wavePeriod * 2.5));
+  const gamma = Math.max(0.008, Math.min(0.04,
+    0.012 + 0.010 * Math.max(0, Math.cos(lat * Math.PI / 180)) + current * 0.002 - wave * 0.002));
   let tchp = 0, d26 = 0, prevD = 0;
   const profile = depths.map(z => {
     const decay = 1.0 / (1.0 + Math.exp(gamma * (z - zThermo)));
@@ -439,7 +448,7 @@ function computePhysicsDemoProfile(lat, lon, surface) {
     metadata: { latitude: lat, longitude: lon, date: state.date, fetched_time_utc: surface.time,
       grid_latitude: surface.gridLat, grid_longitude: surface.gridLon,
       data_source: "Open-Meteo Marine API (DWD / Open-Meteo), no API key",
-      method: "Physics-based demo profile anchored to fetched SST; NOT ResU-Net inference",
+      method: "Physics-based demo profile from fetched SST, sea level, waves and current; NOT ResU-Net inference",
       validation: "Pending comparison against real Argo profiles; no RMSE claimed" },
     surface_metrics: { sst_celsius: Math.round(sst * 100) / 100,
       ssh_meters: surface.ssh === null ? null : Math.round(surface.ssh * 1000) / 1000,

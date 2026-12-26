@@ -1144,7 +1144,7 @@ function bindEvents() {
   document.getElementById('latInput').addEventListener('change', (e) => {
     const newLat = parseFloat(e.target.value);
     const err = validateCoords(newLat, state.lon);
-    if (err) { showBanner("Invalid latitude", err); e.target.value = state.lat; return; }
+    if (err) { window.__invalidCoordAt=Date.now(); showBanner("Invalid latitude", err); e.target.value = state.lat; return; }
     if (isPointOnLand(newLat, state.lon)) {
       showLandWarning(newLat, state.lon);
       e.target.value = state.lat;
@@ -1161,7 +1161,7 @@ function bindEvents() {
   document.getElementById('lonInput').addEventListener('change', (e) => {
     let newLon = parseFloat(e.target.value);
     const err = validateCoords(state.lat, newLon);
-    if (err) { showBanner("Invalid longitude", err); e.target.value = state.lon; return; }
+    if (err) { window.__invalidCoordAt=Date.now(); showBanner("Invalid longitude", err); e.target.value = state.lon; return; }
     while (newLon > 180) newLon -= 360;
     while (newLon < -180) newLon += 360;
     newLon = parseFloat(newLon.toFixed(2));
@@ -1186,6 +1186,7 @@ function bindEvents() {
   });
 
   document.getElementById('runInferenceBtn').addEventListener('click', () => {
+    if (window.__invalidCoordAt && Date.now()-window.__invalidCoordAt < 1500) return; // keep invalid-coord banner visible
     if (isPointOnLand(state.lat, state.lon)) {
       showLandWarning(state.lat, state.lon);
       return;

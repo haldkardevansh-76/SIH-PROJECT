@@ -536,14 +536,15 @@ function renderThermoclinePlot(profile) {
     return margin.left + ((temp - minT) / (maxT - minT)) * plotWidth;
   }
   function yCoord(depth) {
-    // 0m at top, 2000m at bottom
-    return margin.top + (depth / maxDepth) * plotHeight;
+    // Log depth scale: expands top 500m where profile actually changes,
+    // so different locations visibly differ instead of one flat curve.
+    return margin.top + (Math.log1p(depth) / Math.log1p(maxDepth)) * plotHeight;
   }
   function tempFromX(x) {
     return minT + ((x - margin.left) / plotWidth) * (maxT - minT);
   }
   function depthFromY(y) {
-    return ((y - margin.top) / plotHeight) * maxDepth;
+    return Math.expm1(((y - margin.top) / plotHeight) * Math.log1p(maxDepth));
   }
 
   function draw(hoverPoint = null) {
@@ -571,7 +572,7 @@ function renderThermoclinePlot(profile) {
 
     // Depth Grid (Horizontal Lines)
     ctx.textAlign = 'right';
-    for (let d = 0; d <= 2000; d += 250) {
+    for (const d of [0,10,25,50,100,200,500,1000,2000]) {
       const y = yCoord(d);
       ctx.beginPath();
       ctx.moveTo(margin.left, y);
@@ -589,7 +590,7 @@ function renderThermoclinePlot(profile) {
     ctx.save();
     ctx.translate(22, margin.top + plotHeight / 2);
     ctx.rotate(-Math.PI / 2);
-    ctx.fillText("Ocean Depth (Meters - Reversed Scale)", 0, 0);
+    ctx.fillText("Ocean Depth (m, log scale)", 0, 0);
     ctx.restore();
 
     // 2. 26°C Cyclone Fuel Threshold Line

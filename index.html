@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Samudra Drishti | 3D Subsurface Ocean Temperature Reconstruction (MoES)</title>
-  <meta name="description" content="AI Deep Learning Framework for Reconstructing 3D Subsurface Ocean Profiles from 2D Satellite Observations (SST/SSH) - MoES SIH26066" />
+  <title>Samudra Drishti | Subsurface Ocean Temperature Demo (SIH26066)</title>
+  <meta name="description" content="Student prototype for MoES SIH26066: physics-based subsurface temperature demo profile driven by real Open-Meteo Marine surface data. Deep-learning model not yet deployed." />
   
   <!-- Google Fonts: Inter & Outfit -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,14 +14,12 @@
   <!-- Leaflet Map CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   
-  <!-- Plotly.js for 3D & 2D Scientific Visualizations -->
-  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
   <!-- Leaflet Map JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@0.575.0/dist/umd/lucide.min.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=titanium-2.1" />
+  <link rel="stylesheet" href="style.css?v=honest-demo-1" />
 </head>
 <body class="dark-theme">
   <!-- Interactive Dynamic Ambient Oceanic Particle Background -->
@@ -38,16 +36,16 @@
       </div>
       <div>
         <div class="brand-title">
-          Samudra Drishti <span class="badge-ai">RESU-NET v2.4</span>
+          Samudra Drishti <span class="badge-ai">DEMO PROFILE</span>
         </div>
-        <div class="brand-subtitle">Ministry of Earth Sciences (MoES) &bull; Subsurface Thermal Profiler (SIH26066)</div>
+        <div class="brand-subtitle">Student prototype for MoES problem statement SIH26066 &bull; North Indian Ocean</div>
       </div>
     </div>
     
     <div class="header-status-group">
       <div class="status-pill online">
         <span class="pulse-dot"></span>
-        <span id="backendStatus">Live AI Engine</span>
+        <span id="backendStatus">Fetching surface data…</span>
       </div>
       <div class="system-stats-pill">
         <i data-lucide="layers" class="pill-icon"></i>
@@ -55,7 +53,7 @@
       </div>
       <div class="system-stats-pill">
         <i data-lucide="shield-check" class="pill-icon text-success"></i>
-        <span>CF-1.8 Validated</span>
+        <span>Open-Meteo Marine data</span>
       </div>
       <button class="btn-icon" title="Architecture & Model Info" id="openDocsBtn">
         <i data-lucide="info"></i>
@@ -72,7 +70,7 @@
           <i data-lucide="crosshair" class="title-icon"></i>
           <span>Target Controls</span>
         </div>
-        <span class="badge-tag">SATELLITE L4</span>
+        <span class="badge-tag">REAL SURFACE DATA</span>
       </div>
 
       <!-- Quick Preset Selector -->
@@ -82,27 +80,27 @@
           <span class="tiny-helper">Click to focus</span>
         </div>
         <div class="preset-pills">
-          <button class="preset-btn active" data-lat="15.0" data-lon="88.0" data-name="Bay of Bengal (Cyclone Alley)">Bay of Bengal</button>
-          <button class="preset-btn" data-lat="12.0" data-lon="65.0" data-name="Arabian Sea (Warm Pool)">Arabian Sea</button>
-          <button class="preset-btn" data-lat="-5.0" data-lon="80.0" data-name="Equatorial Indian Ocean">Eq. Indian Ocean</button>
-          <button class="preset-btn" data-lat="25.0" data-lon="-71.0" data-name="Gulf Stream / Atlantic">Gulf Stream</button>
-          <button class="preset-btn" data-lat="0.0" data-lon="-140.0" data-name="Equatorial Pacific (El Niño / ENSO)">Pacific Niño 3.4</button>
-          <button class="preset-btn" data-lat="-55.0" data-lon="20.0" data-name="Southern Ocean (Antarctic Circumpolar)">Southern Ocean</button>
+          <button class="preset-btn active" data-lat="15.0" data-lon="88.0" data-name="Bay of Bengal">Bay of Bengal</button>
+          <button class="preset-btn" data-lat="12.0" data-lon="65.0" data-name="Arabian Sea">Arabian Sea</button>
+          <button class="preset-btn" data-lat="10.0" data-lon="75.0" data-name="Lakshadweep Sea">Lakshadweep Sea</button>
+          <button class="preset-btn" data-lat="12.0" data-lon="93.0" data-name="Andaman Sea">Andaman Sea</button>
+          <button class="preset-btn" data-lat="8.0" data-lon="78.0" data-name="Gulf of Mannar">Gulf of Mannar</button>
+          <button class="preset-btn" data-lat="6.0" data-lon="85.0" data-name="Equatorial North Indian Ocean">Eq. N. Indian Ocean</button>
         </div>
       </div>
 
       <!-- Precise Coordinate Inputs -->
       <div class="control-group">
-        <label class="control-label"><i data-lucide="map-pin"></i> Coordinates</label>
+        <label class="control-label" for="latInput"><i data-lucide="map-pin"></i> Coordinates (PS domain 5–30°N, 45–105°E)</label>
         <div class="coord-inputs-row">
           <div class="input-field">
             <span class="input-prefix">LAT</span>
-            <input type="number" id="latInput" value="15.0" step="0.1" min="-80" max="80" />
+            <input type="number" id="latInput" value="15.0" step="0.1" min="-90" max="90" aria-label="Latitude in degrees" />
             <span class="input-suffix">°N</span>
           </div>
           <div class="input-field">
             <span class="input-prefix">LON</span>
-            <input type="number" id="lonInput" value="88.0" step="0.1" min="-180" max="180" />
+            <input type="number" id="lonInput" value="88.0" step="0.1" min="-180" max="180" aria-label="Longitude in degrees" />
             <span class="input-suffix">°E</span>
           </div>
         </div>
@@ -110,16 +108,16 @@
 
       <!-- Temporal Date Selector -->
       <div class="control-group">
-        <label class="control-label"><i data-lucide="calendar"></i> Observation Epoch</label>
+        <label class="control-label" for="dateInput"><i data-lucide="calendar"></i> Observation Date (last 92 days to +7 days)</label>
         <div class="date-input-wrap">
-          <input type="date" id="dateInput" value="2026-06-23" class="date-picker-input" />
+          <input type="date" id="dateInput" class="date-picker-input" />
         </div>
       </div>
 
       <!-- Primary Action CTA -->
       <button id="runInferenceBtn" class="cta-button primary-cta">
         <i data-lucide="sparkles" class="cta-icon"></i>
-        <span>Synthesize 3D Profile</span>
+        <span>Fetch Data &amp; Build Demo Profile</span>
       </button>
 
       <!-- Cyclone & Upper Ocean Energy Monitor -->
@@ -141,8 +139,8 @@
             <span class="metric-highlight" id="d26Value">-- <small>m</small></span>
           </div>
           <div class="hazard-stat-box">
-            <span class="metric-tiny-label">Surface Wind Speed</span>
-            <span class="metric-highlight" id="hazardWindValue">-- <small>m/s</small></span>
+            <span class="metric-tiny-label">Ocean Current</span>
+            <span class="metric-highlight" id="hazardWindValue">-- <small>km/h</small></span>
           </div>
         </div>
         <div class="mhw-status-row">
@@ -155,7 +153,7 @@
       <div class="telemetry-box">
         <div class="telemetry-title">
           <i data-lucide="radar"></i>
-          <span>Satellite Surface Telemetry</span>
+          <span>Fetched Surface Data (Open-Meteo)</span>
         </div>
         <div class="telemetry-grid">
           <div class="tel-item">
@@ -163,24 +161,24 @@
             <span class="tel-val" id="telSST">-- °C</span>
           </div>
           <div class="tel-item">
-            <span class="tel-name">Sea Level Anomaly</span>
+            <span class="tel-name">Sea Level Height</span>
             <span class="tel-val" id="telSSH">-- m</span>
           </div>
           <div class="tel-item">
-            <span class="tel-name">Mixed Layer Depth</span>
-            <span class="tel-val" id="telMLD">-- m</span>
+            <span class="tel-name">Ocean Current</span>
+            <span class="tel-val" id="telMLD">-- km/h</span>
           </div>
           <div class="tel-item">
             <span class="tel-name">Wave Height (Hs)</span>
             <span class="tel-val" id="telWave">-- m</span>
           </div>
           <div class="tel-item">
-            <span class="tel-name">Wind Velocity</span>
-            <span class="tel-val" id="telWind">-- m/s</span>
+            <span class="tel-name">Wave Period</span>
+            <span class="tel-val" id="telWind">-- s</span>
           </div>
           <div class="tel-item">
-            <span class="tel-name">Practical Salinity</span>
-            <span class="tel-val" id="telSal">-- PSU</span>
+            <span class="tel-name">Current Direction</span>
+            <span class="tel-val" id="telSal">-- °</span>
           </div>
         </div>
       </div>
@@ -207,13 +205,13 @@
           <div class="panel-title-wrap">
             <i data-lucide="globe" class="panel-icon"></i>
             <div>
-              <h3>2D Sea Surface Temperature & Global Coverage Map</h3>
-              <p class="panel-desc">Click anywhere on the ocean or drag marker to run 3D depth profile reconstruction</p>
+              <h3>Sea Surface Temperature Map — North Indian Ocean</h3>
+              <p class="panel-desc">Click ocean or drag marker. Dots are real Open-Meteo SST grid values for the selected date.</p>
             </div>
           </div>
           <div class="panel-actions">
             <button class="layer-toggle-btn active" id="toggleHeatmapBtn">
-              <i data-lucide="layers"></i> CMEMS L4 SST Layer
+              <i data-lucide="layers"></i> Open-Meteo SST Layer
             </button>
             <div class="badge-coords" id="selectedCoordBadge">
               15.00°N, 88.00°E
@@ -228,7 +226,7 @@
             <div class="land-warning-content">
               <i data-lucide="alert-triangle" class="land-warning-icon"></i>
               <div class="land-warning-text">
-                <strong id="landWarningTitle">Land Point Detected</strong>
+                <strong id="landWarningTitle" role="alert">Land Point Detected</strong>
                 <span id="landWarningMsg">Please select a point in the ocean. Deep-ocean subsurface inference is restricted to marine water bodies.</span>
               </div>
               <button class="land-warning-dismiss" id="dismissLandWarningBtn" aria-label="Dismiss warning">&times;</button>
@@ -254,8 +252,8 @@
           <div class="panel-title-wrap">
             <i data-lucide="layers" class="panel-icon"></i>
             <div>
-              <h3>3D Subsurface Thermocline Reconstruction (0m &rarr; 2000m Depth)</h3>
-              <p class="panel-desc">Channel-to-Depth ResU-Net AI vs. Physical In-Situ Argo Float Benchmark Validation</p>
+              <h3>Subsurface Thermocline Demo Profile (0m &rarr; 2000m Depth)</h3>
+              <p class="panel-desc">Physics-based demo profile from fetched surface data. Not ResU-Net inference; Argo validation pending.</p>
             </div>
           </div>
           <div class="view-switch-group">
@@ -283,10 +281,10 @@
                 <thead>
                   <tr>
                     <th>Depth Level (m)</th>
-                    <th>Predicted Temp (°C)</th>
-                    <th>Argo Benchmark (°C)</th>
-                    <th>Residual Error (ΔT)</th>
-                    <th>Confidence (1-σ)</th>
+                    <th>Demo Profile Temp (°C)</th>
+                    <th>Δ vs Fetched SST (°C)</th>
+                    <th>Method</th>
+                    <th>Illustrative Envelope ±</th>
                     <th>Thermal Zone</th>
                   </tr>
                 </thead>
@@ -301,16 +299,16 @@
         <!-- Metric Badges Bottom Strip -->
         <div class="analytics-footer-strip">
           <div class="footer-stat">
-            <span class="stat-label">Model Architecture</span>
-            <span class="stat-value">Channel-to-Depth ResU-Net</span>
+            <span class="stat-label">Method</span>
+            <span class="stat-value">Physics-based demo profile</span>
           </div>
           <div class="footer-stat">
-            <span class="stat-label">Inference Latency</span>
-            <span class="stat-value text-accent" id="inferenceLatency">14.8 ms (Real-time)</span>
+            <span class="stat-label">Fetch + Compute Time</span>
+            <span class="stat-value text-accent" id="inferenceLatency">-- ms</span>
           </div>
           <div class="footer-stat">
-            <span class="stat-label">Root Mean Square Error (RMSE)</span>
-            <span class="stat-value text-success" id="rmseStat">&plusmn; 0.21 °C</span>
+            <span class="stat-label">Validation vs Argo</span>
+            <span class="stat-value text-success" id="rmseStat">Pending — not yet measured</span>
           </div>
           <div class="footer-stat">
             <span class="stat-label">Depth Slices Generated</span>
@@ -318,7 +316,7 @@
           </div>
           <div class="footer-stat">
             <span class="stat-label">Max Penetration</span>
-            <span class="stat-value">2000 Meters Abyssal</span>
+            <span class="stat-value">2000 Meters (demo)</span>
           </div>
         </div>
       </section>
@@ -331,7 +329,7 @@
           <i data-lucide="file-check" class="title-icon"></i>
           <span>Reconstruction Summary</span>
         </div>
-        <span class="badge-tag live-badge">Ready</span>
+        <span class="badge-tag live-badge">Demo</span>
       </div>
       <div id="profileSummaryContent" class="summary-wrapper">
         <!-- Populated dynamically via renderSummary() in app.js -->
@@ -340,34 +338,31 @@
   </div>
 
   <!-- Documentation / About Modal -->
-  <div class="modal-backdrop" id="docsModal">
+  <div class="modal-backdrop" id="docsModal" role="dialog" aria-modal="true" aria-labelledby="docsModalTitle">
     <div class="modal-card">
       <div class="modal-header">
         <div class="modal-title">
           <i data-lucide="cpu" class="text-accent"></i>
-          <span>About Samudra Drishti Deep Learning Subsurface Reconstructor</span>
+          <span id="docsModalTitle">About Samudra Drishti — honest demo status</span>
         </div>
-        <button class="modal-close-btn" id="closeDocsBtn">&times;</button>
+        <button class="modal-close-btn" id="closeDocsBtn" aria-label="Close dialog">&times;</button>
       </div>
       <div class="modal-body">
-        <h4>1. Hackathon Objective & MoES Problem Statement</h4>
-        <p>Current ocean monitoring relies on sparse Argo floats (~4000 globally) leaving massive geographic blind spots. Satellites capture 100% surface observations (SST, SSH) but cannot penetrate deep water. Samudra Drishti reconstructs continuous 3D temperature grids (0–2000m) from 2D satellite observations in real-time.</p>
-        
-        <h4>2. Channel-to-Depth ResU-Net Architecture</h4>
+        <h4>1. Problem statement (MoES SIH26066)</h4>
+        <p>Reconstruct subsurface ocean temperature (North Indian Ocean, 5–30°N, 45–105°E) from surface satellite observations such as SST, SSS, SSH/SLA, currents and winds, and validate against independent Argo observations with RMSE/bias/correlation.</p>
+        <h4>2. What this live demo actually does today</h4>
         <ul>
-          <li><strong>Input:</strong> 2D Satellite NetCDF arrays (Sea Surface Temperature &theta;<sub>o</sub>, Sea Surface Height &zeta;, MLD, Salinity).</li>
-          <li><strong>Encoder:</strong> Modified ResNet-18 extracting spatial mesoscale eddy features.</li>
-          <li><strong>Decoder:</strong> Transposed Conv mapping 2D surface anomalies into 40 distinct depth channels.</li>
-          <li><strong>Loss:</strong> Depth-weighted MSE penalizing upper-ocean errors where thermal gradients are steepest.</li>
+          <li><strong>Real fetched surface data:</strong> SST, sea-level height, ocean current and waves from the free Open-Meteo Marine API (data: DWD / Open-Meteo), for the date and point you pick.</li>
+          <li><strong>Demo profile:</strong> a transparent physics-shaped curve (mixed layer + thermocline decay) anchored to the fetched SST. It is <strong>not</strong> ResU-Net/deep-learning inference.</li>
+          <li><strong>TCHP/D26:</strong> computed from that demo profile, so treat them as illustrative, not operational cyclone guidance.</li>
         </ul>
-
-        <h4>3. Cyclone & Ocean Heat Potential (TCHP)</h4>
-        <p>The app computes integrated Tropical Cyclone Heat Potential (kJ/cm²) down to the 26°C isotherm, delivering mission-critical early warning intelligence for MoES and IMD cyclone tracking.</p>
+        <h4>3. Planned model (not deployed yet)</h4>
+        <p>Channel-to-Depth ResU-Net trained on GLORYS/OSTIA/DUACS-style datasets, then validated against real Argo profiles. Until that training + validation is done, this page shows no RMSE/accuracy claim.</p>
       </div>
     </div>
   </div>
 
   <script src="land_mask_data.js"></script>
-  <script src="app.js?v=titanium-2.1"></script>
+  <script src="app.js?v=honest-demo-1"></script>
 </body>
 </html>

@@ -2,8 +2,14 @@ import os
 import io
 import math
 import tempfile
-import numpy as np
-import xarray as xr
+try:
+    import numpy as np
+except ImportError:
+    np = None
+try:
+    import xarray as xr
+except ImportError:
+    xr = None
 try:
     import torch
     import torch.nn as nn
@@ -15,23 +21,22 @@ except ImportError:
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse, Response, FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 
-from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(
-    title="Samudra Drishti AI & Subsurface Reconstruction Engine",
-    description="MoES SIH26066: Reconstructing 3D subsurface ocean temperature profiles from 2D satellite observations.",
+    title="Samudra Drishti demo profile server (SIH26066)",
+    description="Student prototype: physics-based demo profile. Deep-learning model not deployed; Argo validation pending.",
     version="2.0.0"
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
     expose_headers=["Content-Disposition", "Content-Length"]
 )
 
@@ -52,28 +57,17 @@ STANDARD_DEPTHS = [
 ]
 
 class PredictRequest(BaseModel):
-    lat: float
-    lon: float
-    date: Optional[str] = "2026-06-23"
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+    date: Optional[str] = None
 
 # ---------------------------------------------------------
 # PyTorch Model Loading
 # ---------------------------------------------------------
 ocean_model = None
-pytorch_status = "Offline"
-
-try:
-    if HAS_TORCH and os.path.exists(MODEL_PATH):
-        # Enforcing map_location='cpu' for efficient local inference without GPU hardware
-        ocean_model = torch.load(MODEL_PATH, map_location=torch.device('cpu'))
-        ocean_model.eval()
-        pytorch_status = "Online (CPU Inference Active)"
-    elif not HAS_TORCH:
-        pytorch_status = "Offline (PyTorch not installed in environment)"
-    else:
-        pytorch_status = "Offline (ocean_model.pth not found)"
-except Exception as e:
-    print(f"PyTorch Model Load Error: {e}. Ensure ocean_model.pth is in the root directory.")
+# NOTE: a full pickled model is never loaded (pickle = code execution risk).
+# A future trained model must ship architecture code + state_dict loaded with weights_only=True.
+pytorch_status = "Offline (no trained model deployed; demo profile only)"
 
 # ---------------------------------------------------------
 # Global Caching
@@ -85,7 +79,7 @@ def get_coarse_sst_points():
     if cached_sst_points is not None:
         return cached_sst_points
     try:
-        if os.path.exists(PHY_FILE):
+        if xr is not None and np is not None and os.path.exists(PHY_FILE):
             ds = xr.open_dataset(PHY_FILE)
             sst = ds.thetao.squeeze()
             coarse = sst.coarsen(latitude=15, longitude=15, boundary='trim').mean()
@@ -115,8 +109,9 @@ def health_check():
     }
     return {
         "status": "online",
-        "system": "Samudra Drishti Subsurface AI Engine (MoES SIH26066)",
-        "ai_engine": pytorch_status,
+        "system": "Samudra Drishti demo profile server (student prototype, SIH26066)",
+        "model_status": pytorch_status,
+        "validation": "Pending real Argo comparison; no RMSE claimed",
         "depth_levels": len(STANDARD_DEPTHS),
         "max_depth_meters": 2000,
         "datasets_ready": files_exist
@@ -127,18 +122,14 @@ def get_sst_grid():
     pts = get_coarse_sst_points()
     return {"points": pts, "count": len(pts)}
 
-def ai_resunet_reconstruct(lat: float, lon: float, sst: float, ssh: float, mlotst: float, salinity: float):
-    """
-    Physics-Informed Procedural Fallback.
-    Runs only if PyTorch tensor inference fails or the model file is missing.
-    """
+def physics_demo_profile(lat: float, lon: float, sst: float, ssh: float, mlotst: float, salinity: float):
+    """Physics-shaped DEMO profile. Not deep-learning inference."""
     abs_lat = abs(lat)
     deep_abyssal_temp = 1.5 + 2.0 * math.exp(-abs_lat / 30.0) 
     thermocline_depth = max(35.0, min(280.0, (mlotst if mlotst > 5 else 60.0) + (ssh * 45.0) + (10.0 * math.cos(math.radians(lat)))))
     gamma = 0.015 + 0.010 * max(0.0, math.cos(math.radians(lat)))
     
     profiles = []
-    np.random.seed(int(abs(lat * 100 + lon * 10)) % 100000)
     
     for z in STANDARD_DEPTHS:
         decay_factor = 1.0 / (1.0 + math.exp(gamma * (z - thermocline_depth)))
@@ -151,13 +142,11 @@ def ai_resunet_reconstruct(lat: float, lon: float, sst: float, ssh: float, mlots
         eddy_residual = 0.35 * math.sin((z / 180.0) * math.pi) * math.sin(math.radians(lon * 2))
         temp_predicted += eddy_residual
         temp_predicted = max(deep_abyssal_temp - 0.5, min(sst + 0.2, temp_predicted))
-        argo_truth = temp_predicted + float(np.random.normal(0, 0.18))
         
         profiles.append({
             "depth": float(z),
             "temperature": round(float(temp_predicted), 3),
-            "argo_ground_truth": round(float(argo_truth), 3),
-            "uncertainty_sigma": round(0.08 + 0.00015 * z, 3)
+            "envelope_sigma": round(0.3 + 0.001 * z, 3)
         })
         
     return profiles
@@ -173,7 +162,7 @@ def predict_subsurface(req: PredictRequest):
         lon = lon + 360
         
     # Land Mask Verification: If CMEMS NetCDF is available, check if cell is on ocean/water
-    if os.path.exists(PHY_FILE):
+    if xr is not None and np is not None and os.path.exists(PHY_FILE):
         try:
             with xr.open_dataset(PHY_FILE) as ds_check:
                 sub_check = ds_check.sel(latitude=lat, longitude=lon, method="nearest")
@@ -197,11 +186,11 @@ def predict_subsurface(req: PredictRequest):
     wave_period = 6.5
     wind_speed = 7.2
     
-    data_source_status = "Simulated Base Data"
+    data_source_status = "Demo constants (no local NetCDF data present)"
     
     # Extract real NetCDF Telemetry
     try:
-        if os.path.exists(PHY_FILE):
+        if xr is not None and np is not None and os.path.exists(PHY_FILE):
             with xr.open_dataset(PHY_FILE) as ds:
                 sub = ds.sel(latitude=lat, longitude=lon, method="nearest")
                 raw_sst = float(sub.thetao.values.squeeze())
@@ -219,7 +208,7 @@ def predict_subsurface(req: PredictRequest):
         print(f"Physics NetCDF read error: {e}")
 
     try:
-        if os.path.exists(WAV_FILE):
+        if xr is not None and np is not None and os.path.exists(WAV_FILE):
             with xr.open_dataset(WAV_FILE) as ds_wav:
                 sub_w = ds_wav.sel(latitude=lat, longitude=lon, method="nearest")
                 raw_vhm0 = float(sub_w.VHM0.values.squeeze()) if 'VHM0' in sub_w else 1.5
@@ -232,7 +221,7 @@ def predict_subsurface(req: PredictRequest):
         print(f"Wave NetCDF read error: {e}")
 
     try:
-        if os.path.exists(WND_FILE):
+        if xr is not None and np is not None and os.path.exists(WND_FILE):
             with xr.open_dataset(WND_FILE) as ds_wnd:
                 lat_key = 'latitude' if 'latitude' in ds_wnd.coords else 'lat'
                 lon_key = 'longitude' if 'longitude' in ds_wnd.coords else 'lon'
@@ -286,38 +275,8 @@ def predict_subsurface(req: PredictRequest):
         wave = 1.0 * math.sin(math.radians(lon * 2.5))
         wind_speed = max(3.0, min(22.0, base_w + wave))
 
-    # --- INFERENCE ENGINE ROUTING ---
-    profile_data = []
-    
-    if ocean_model is not None:
-        try:
-            # 1. Format surface variables into PyTorch CPU Tensor
-            input_features = [sst_val, ssh_val, mlotst_val, salinity_val, wave_height, wind_speed]
-            input_tensor = torch.tensor([input_features], dtype=torch.float32)
-            
-            # 2. Execute Neural Network inference
-            with torch.no_grad():
-                ai_predictions = ocean_model(input_tensor).squeeze().numpy()
-            
-            # 3. Map tensor outputs to the 40 standard depth channels
-            for idx, z in enumerate(STANDARD_DEPTHS):
-                pred_temp = float(ai_predictions[idx]) if idx < len(ai_predictions) else 2.0
-                argo_truth = pred_temp + float(np.random.normal(0, 0.18))
-                profile_data.append({
-                    "depth": float(z),
-                    "temperature": round(pred_temp, 3),
-                    "argo_ground_truth": round(argo_truth, 3),
-                    "uncertainty_sigma": round(0.08 + 0.00015 * z, 3)
-                })
-                
-            data_source_status += " + PyTorch ResU-Net"
-        except Exception as e:
-            print(f"PyTorch prediction failed, falling back to Physics Baseline: {e}")
-            profile_data = ai_resunet_reconstruct(lat, lon, sst_val, ssh_val, mlotst_val, salinity_val)
-    else:
-        # Fallback to Procedural Physics if Model is Offline
-        profile_data = ai_resunet_reconstruct(lat, lon, sst_val, ssh_val, mlotst_val, salinity_val)
-        data_source_status += " + Physics Fallback Engine"
+    profile_data = physics_demo_profile(lat, lon, sst_val, ssh_val, mlotst_val, salinity_val)
+    data_source_status += " + physics demo profile (not ResU-Net)"
 
     # Calculate Tropical Cyclone Heat Potential (TCHP)
     rho = 1025.0 
@@ -365,8 +324,8 @@ def predict_subsurface(req: PredictRequest):
             "longitude": lon,
             "date": req.date,
             "data_source": data_source_status,
-            "model_architecture": "ResU-Net / CPU Execution",
-            "inference_time_ms": 28.4
+            "method": "Physics-based demo profile; deep-learning model not deployed",
+            "validation": "Pending real Argo comparison; no RMSE claimed"
         },
         "surface_metrics": {
             "sst_celsius": round(sst_val, 2),
@@ -388,19 +347,19 @@ def predict_subsurface(req: PredictRequest):
     }
 
 @app.get("/api/export/csv")
-def export_csv(lat: float = Query(...), lon: float = Query(...)):
+def export_csv(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180)):
     req = PredictRequest(lat=lat, lon=lon)
     res = predict_subsurface(req)
     
     output = io.StringIO()
-    output.write(f"# Samudra Drishti Subsurface Profile Export (MoES SIH26066)\n")
+    output.write("# Samudra Drishti DEMO profile export (student prototype, SIH26066)\n# Physics demo profile; NOT ResU-Net; Argo validation pending\n")
     output.write(f"# Latitude: {lat}, Longitude: {lon}\n")
     output.write(f"# SST: {res['surface_metrics']['sst_celsius']} C, SSH: {res['surface_metrics']['ssh_meters']} m\n")
     output.write(f"# TCHP: {res['ocean_dynamics']['tchp_kj_cm2']} kJ/cm^2\n")
-    output.write("Depth_m,Predicted_Temperature_C,Argo_Benchmark_C,Uncertainty_Sigma_C\n")
+    output.write("Depth_m,Demo_Profile_Temperature_C,Illustrative_Envelope_Sigma_C\n")
     
     for row in res["vertical_profile"]:
-        output.write(f"{row['depth']},{row['temperature']},{row['argo_ground_truth']},{row['uncertainty_sigma']}\n")
+        output.write(f"{row['depth']},{row['temperature']},{row['envelope_sigma']}\n")
         
     output.seek(0)
     return StreamingResponse(
@@ -413,9 +372,9 @@ def export_csv(lat: float = Query(...), lon: float = Query(...)):
 @app.get("/api/export/netcdf")
 def export_netcdf(
     background_tasks: BackgroundTasks,
-    lat: float = Query(...), 
-    lon: float = Query(...), 
-    date: Optional[str] = "2026-06-23"
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    date: Optional[str] = None
 ):
     req = PredictRequest(lat=lat, lon=lon, date=date)
     res = predict_subsurface(req)
@@ -423,22 +382,22 @@ def export_netcdf(
     profile = res["vertical_profile"]
     depth_vals = np.array([p["depth"] for p in profile], dtype=np.float32)
     temp_vals = np.array([p["temperature"] for p in profile], dtype=np.float32).reshape(1, len(depth_vals), 1, 1)
-    unc_vals = np.array([p["uncertainty_sigma"] for p in profile], dtype=np.float32).reshape(1, len(depth_vals), 1, 1)
+    unc_vals = np.array([p["envelope_sigma"] for p in profile], dtype=np.float32).reshape(1, len(depth_vals), 1, 1)
     
     try:
         time_val = np.datetime64(date)
     except Exception:
-        time_val = np.datetime64("2026-06-23")
+        time_val = np.datetime64("1970-01-01")
         
     ds = xr.Dataset(
         data_vars={
             "thetao": (["time", "depth", "latitude", "longitude"], temp_vals, {
-                "long_name": "AI Reconstructed Ocean Potential Temperature",
+                "long_name": "Demo profile ocean potential temperature (not validated)",
                 "standard_name": "sea_water_potential_temperature",
                 "units": "degrees_C"
             }),
             "uncertainty": (["time", "depth", "latitude", "longitude"], unc_vals, {
-                "long_name": "1-Sigma Reconstruction Uncertainty",
+                "long_name": "Illustrative envelope (not validated)",
                 "units": "degrees_C"
             })
         },
@@ -450,14 +409,14 @@ def export_netcdf(
         },
         attrs={
             "title": "Samudra Drishti 3D Subsurface Ocean Temperature Reconstruction",
-            "institution": "Ministry of Earth Sciences (MoES), Government of India",
+            "institution": "Student prototype for MoES SIH26066",
             "project": "Smart India Hackathon (SIH 2026) - SIH26066",
-            "model": "Channel-to-Depth ResU-Net AI (0-2000m Depth Levels)",
+            "method": "Physics-based demo profile; deep-learning model not deployed",
             "surface_sst": f"{res['surface_metrics']['sst_celsius']} degC",
             "surface_ssh": f"{res['surface_metrics']['ssh_meters']} m",
             "cyclone_tchp": f"{res['ocean_dynamics']['tchp_kj_cm2']} kJ/cm^2",
             "d26_isotherm_depth": f"{res['ocean_dynamics']['d26_isotherm_depth_m']} m",
-            "conventions": "CF-1.8"
+            "validation": "Pending real Argo comparison; no RMSE claimed"
         }
     )
     
@@ -486,7 +445,17 @@ def export_netcdf(
         filename=filename
     )
 
-app.mount("/", StaticFiles(directory=BASE_DIR, html=True), name="static")
+STATIC_WHITELIST = {"index.html", "app.js", "style.css", "land_mask_data.js"}
+
+@app.get("/")
+def serve_index():
+    return FileResponse(os.path.join(BASE_DIR, "index.html"))
+
+@app.get("/{filename}")
+def serve_static(filename: str):
+    if filename not in STATIC_WHITELIST:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(os.path.join(BASE_DIR, filename))
 
 if __name__ == "__main__":
     import uvicorn

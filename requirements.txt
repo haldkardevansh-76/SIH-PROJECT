@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+pydantic
+numpy
+xarray
+netCDF4
+# torch is optional and only needed once a trained model + architecture code ship

@@ -1,16 +1,15 @@
 /**
- * OceanEmbed Self-Contained High-Performance Canvas & SVG Visualizer
- * Zero external CDN dependencies - 100% reliable offline/online rendering.
- * Provides:
- * 1. 1D Reversed-Depth Thermocline Chart with Interactive Hover & Uncertainty Envelope
- * 2. 3D Interactive Isometric Volumetric Water Column Visualizer with Orbit & Depth Slicing
- * 3. 40-Depth Matrix Data Table
+ * Samudra Drishti demo visualizer (canvas charts + Leaflet map).
+ * Surface data is fetched live from the Open-Meteo Marine API
+ * (https://marine-api.open-meteo.com/v1/marine, no API key; attribution: DWD / Open-Meteo).
+ * The depth profile is a physics-shaped DEMO curve anchored to fetched SST.
+ * It is NOT deep-learning (ResU-Net) inference and has no Argo validation yet.
  */
 
 const state = {
   lat: 15.0,
   lon: 88.0,
-  date: "2026-06-23",
+  date: new Date().toISOString().slice(0, 10),
   currentProfileData: null,
   activeView: '1d',
   sstLayerVisible: true,
@@ -18,18 +17,16 @@ const state = {
   view3DAngle: { rotX: 30, rotY: -45 }
 };
 
-// Dynamically adapt API_BASE to current origin when served locally
-const API_BASE = window.location.protocol.startsWith('http') 
-  ? `${window.location.origin}/api` 
-  : "http://127.0.0.1:8000/api";
+const MARINE_API = "https://marine-api.open-meteo.com/v1/marine";
+const PS_DOMAIN = { latMin: 5, latMax: 30, lonMin: 45, lonMax: 105 };
 let map, marker, sstLayerGroup;
 
 document.addEventListener('DOMContentLoaded', () => {
   if (window.lucide) lucide.createIcons();
   initAmbientOceanCanvas();
   initLeafletMap();
+  initDateInput();
   bindEvents();
-  fetchHealth();
   fetchSSTGrid();
   executeInference();
 });
@@ -157,7 +154,7 @@ function showLandWarning(lat, lon) {
   const lonStr = lon >= 0 ? `${lon.toFixed(2)}°E` : `${Math.abs(lon).toFixed(2)}°W`;
 
   if (title) title.innerText = `Land Point Selected (${latStr}, ${lonStr})`;
-  if (msg) msg.innerText = `Please select a point in the ocean. Deep-ocean subsurface inference is restricted to marine water bodies.`;
+  if (msg) msg.innerText = `Please select a point in the ocean. No marine surface data exists on land.`;
 
   banner.style.display = 'block';
   if (window.lucide) lucide.createIcons();
@@ -194,7 +191,7 @@ function initLeafletMap() {
   // 100% public, zero API keys, and zero watermarks
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
     maxZoom: 19,
-    attribution: 'Tiles &copy; Esri &bull; OpenStreetMap contributors &bull; CMEMS Reanalysis'
+    attribution: 'Tiles &copy; Esri &bull; OpenStreetMap contributors &bull; Marine data: DWD / Open-Meteo'
   }).addTo(map);
 
   sstLayerGroup = L.layerGroup().addTo(map);
@@ -267,66 +264,105 @@ function updateCoordinates(lat, lon) {
   document.getElementById('selectedCoordBadge').innerText = `${latStr}, ${lonStr}`;
 }
 
-async function fetchHealth() {
+function initDateInput() {
+  const el = document.getElementById('dateInput');
+  if (!el) return;
+  const today = new Date();
+  const min = new Date(today); min.setDate(min.getDate() - 92);
+  const max = new Date(today); max.setDate(max.getDate() + 7);
+  el.min = min.toISOString().slice(0, 10);
+  el.max = max.toISOString().slice(0, 10);
+  el.value = state.date;
+}
+function showBanner(titleText, msgText) {
+  const banner = document.getElementById('mapLandWarning');
+  const title = document.getElementById('landWarningTitle');
+  const msg = document.getElementById('landWarningMsg');
+  if (!banner) return;
+  if (title) title.innerText = titleText;
+  if (msg) msg.innerText = msgText;
+  banner.style.display = 'block';
+  if (window.lucide) lucide.createIcons();
+  if (landWarningTimeout) clearTimeout(landWarningTimeout);
+  landWarningTimeout = setTimeout(hideLandWarning, 7000);
+}
+function validateCoords(lat, lon) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return "Latitude/longitude must be numbers.";
+  if (lat < -90 || lat > 90) return "Latitude must be between -90 and 90.";
+  if (lon < -180 || lon > 180) return "Longitude must be between -180 and 180.";
+  return null;
+}
+function inPSDomain(lat, lon) {
+  return lat >= PS_DOMAIN.latMin && lat <= PS_DOMAIN.latMax && lon >= PS_DOMAIN.lonMin && lon <= PS_DOMAIN.lonMax;
+}
+function pickHourIndex(times, dateStr) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  if (dateStr === todayStr) {
+    const h = new Date().getUTCHours();
+    const idx = times.findIndex(t => t === `${dateStr}T${String(h).padStart(2, '0')}:00`);
+    if (idx >= 0) return idx;
+  }
+  const noon = times.findIndex(t => t === `${dateStr}T12:00`);
+  return noon >= 0 ? noon : 0;
+}
+async function fetchSurfaceData(lat, lon, dateStr) {
+  const vars = "sea_surface_temperature,sea_level_height_msl,ocean_current_velocity,ocean_current_direction,wave_height,wave_period";
+  const url = `${MARINE_API}?latitude=${lat}&longitude=${lon}&hourly=${vars}&start_date=${dateStr}&end_date=${dateStr}&timezone=UTC`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Open-Meteo Marine API returned HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data.hourly || !Array.isArray(data.hourly.time)) throw new Error("Open-Meteo returned no hourly data for this date.");
+  const i = pickHourIndex(data.hourly.time, dateStr);
+  const get = (k) => {
+    const v = data.hourly[k] ? data.hourly[k][i] : null;
+    return (v === null || v === undefined || Number.isNaN(v)) ? null : v;
+  };
+  const sst = get('sea_surface_temperature');
+  if (sst === null) throw new Error("No sea-surface temperature at this point/date (likely land or outside model grid). Pick an ocean point.");
+  return {
+    sst, ssh: get('sea_level_height_msl'), currentKmh: get('ocean_current_velocity'),
+    currentDir: get('ocean_current_direction'), waveHeight: get('wave_height'), wavePeriod: get('wave_period'),
+    time: data.hourly.time[i], gridLat: data.latitude, gridLon: data.longitude
+  };
+}
+async function fetchSSTGrid() {
+  // Real Open-Meteo SST at North Indian Ocean grid points (multi-coordinate request).
+  const pts = [];
+  for (let lat = 6; lat <= 28; lat += 4) for (let lon = 50; lon <= 100; lon += 6) {
+    if (!isPointOnLand(lat, lon)) pts.push([lat, lon]);
+  }
   try {
-    const res = await fetch(`${API_BASE}/health`);
-    if (res.ok) {
-      document.getElementById('backendStatus').innerText = "Live AI Backend";
-    }
-  } catch (err) {
-    document.getElementById('backendStatus').innerText = "Client AI Engine";
+    const lats = pts.map(p => p[0]).join(',');
+    const lons = pts.map(p => p[1]).join(',');
+    const url = `${MARINE_API}?latitude=${lats}&longitude=${lons}&hourly=sea_surface_temperature&start_date=${state.date}&end_date=${state.date}&timezone=UTC`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : [data];
+    const points = [];
+    list.forEach((loc, idx) => {
+      if (!loc.hourly) return;
+      const i = pickHourIndex(loc.hourly.time, state.date);
+      const t = loc.hourly.sea_surface_temperature[i];
+      if (t !== null && t !== undefined && !Number.isNaN(t)) points.push([pts[idx][0], pts[idx][1], Math.round(t * 10) / 10]);
+    });
+    state.sstGridData = points;
+    renderSSTHeatmap(points);
+  } catch (e) {
+    console.warn("SST grid fetch failed, layer left empty (no fake data):", e);
+    if (sstLayerGroup) sstLayerGroup.clearLayers();
   }
 }
-
-async function fetchSSTGrid() {
-  try {
-    const res = await fetch(`${API_BASE}/sst-grid`);
-    if (res.ok) {
-      const data = await res.json();
-      state.sstGridData = data.points;
-      renderSSTHeatmap(data.points);
-      return;
-    }
-  } catch (e) {}
-  renderProceduralSST();
-}
-
 function renderSSTHeatmap(points) {
   if (!sstLayerGroup) return;
   sstLayerGroup.clearLayers();
   points.forEach(([lat, lon, temp]) => {
     const color = getSSTColor(temp);
-    const circle = L.circleMarker([lat, lon], {
-      radius: 4,
-      fillColor: color,
-      color: color,
-      weight: 0,
-      fillOpacity: 0.6
-    });
-    circle.bindTooltip(`SST: ${temp}°C (${lat}°N, ${lon}°E)`, { sticky: true });
+    const circle = L.circleMarker([lat, lon], { radius: 7, fillColor: color, color: color, weight: 0, fillOpacity: 0.55 });
+    circle.bindTooltip(`Open-Meteo SST ${state.date}: ${temp}°C (${lat}°N, ${lon}°E)`, { sticky: true });
     sstLayerGroup.addLayer(circle);
   });
 }
-
-function renderProceduralSST() {
-  if (!sstLayerGroup) return;
-  sstLayerGroup.clearLayers();
-  for (let lat = -60; lat <= 60; lat += 8) {
-    for (let lon = -160; lon <= 160; lon += 8) {
-      const temp = 28 - Math.abs(lat) * 0.45;
-      const color = getSSTColor(temp);
-      const circle = L.circleMarker([lat, lon], {
-        radius: 5,
-        fillColor: color,
-        color: color,
-        weight: 0,
-        fillOpacity: 0.55
-      });
-      sstLayerGroup.addLayer(circle);
-    }
-  }
-}
-
 function getSSTColor(t) {
   if (t > 30) return '#b10dc9';
   if (t > 28) return '#ff4136';
@@ -341,154 +377,79 @@ function getSSTColor(t) {
 // 2. Inference Execution Engine
 // ----------------------------------------------------
 async function executeInference() {
-  // Validate coordinates before executing model
-  if (isPointOnLand(state.lat, state.lon)) {
-    showLandWarning(state.lat, state.lon);
-    return;
-  }
-  hideLandWarning();
+  const coordErr = validateCoords(state.lat, state.lon);
+  if (coordErr) { showBanner("Invalid coordinates", coordErr); return; }
+  if (isPointOnLand(state.lat, state.lon)) { showLandWarning(state.lat, state.lon); return; }
+  if (!inPSDomain(state.lat, state.lon)) {
+    showBanner("Outside SIH26066 domain", "PS domain is North Indian Ocean (5-30N, 45-105E). Showing demo anyway; results are outside the problem-statement region.");
+  } else hideLandWarning();
 
   const btn = document.getElementById('runInferenceBtn');
+  const status = document.getElementById('backendStatus');
   btn.disabled = true;
-  btn.innerHTML = `<i data-lucide="loader-2" class="cta-icon spin"></i><span>Synthesizing 3D Subsurface Profile...</span>`;
+  btn.innerHTML = `<i data-lucide="loader-2" class="cta-icon spin"></i><span>Fetching real surface data...</span>`;
+  if (status) status.innerText = "Fetching Open-Meteo data…";
   if (window.lucide) lucide.createIcons();
-
   const startTime = performance.now();
-
   try {
-    let resultData = null;
-    try {
-      const response = await fetch(`${API_BASE}/predict`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          lat: state.lat,
-          lon: state.lon,
-          date: state.date
-        })
-      });
-      if (response.ok) {
-        resultData = await response.json();
-      } else if (response.status === 400) {
-        // Land point detected by backend
-        const errJson = await response.json().catch(() => ({}));
-        showLandWarning(state.lat, state.lon);
-        btn.disabled = false;
-        btn.innerHTML = `<i data-lucide="zap" class="cta-icon"></i><span>Execute 3D Subsurface Inference</span>`;
-        if (window.lucide) lucide.createIcons();
-        return;
-      }
-    } catch (e) {}
-
-    if (!resultData) {
-      resultData = computeLocalPhysicsProfile(state.lat, state.lon);
-    }
-
-    const latency = (performance.now() - startTime).toFixed(1);
-    document.getElementById('inferenceLatency').innerText = `${latency} ms (Real-time)`;
-
+    const surface = await fetchSurfaceData(state.lat, state.lon, state.date);
+    const resultData = computePhysicsDemoProfile(state.lat, state.lon, surface);
+    const elapsed = (performance.now() - startTime).toFixed(0);
+    document.getElementById('inferenceLatency').innerText = `${elapsed} ms (fetch+compute)`;
+    if (status) status.innerText = `Open-Meteo data ${surface.time.replace('T', ' ')} UTC`;
     state.currentProfileData = resultData;
     updateUI(resultData);
   } catch (err) {
-    console.error("Inference Error:", err);
+    console.error(err);
+    if (status) status.innerText = "Surface data unavailable";
+    showBanner("Could not fetch surface data", `${err.message} No profile was fabricated. Try another ocean point or date.`);
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="zap" class="cta-icon"></i><span>Execute 3D Subsurface Inference</span>`;
+    btn.innerHTML = `<i data-lucide="zap" class="cta-icon"></i><span>Fetch Data &amp; Build Demo Profile</span>`;
     if (window.lucide) lucide.createIcons();
   }
 }
 
-function computeLocalPhysicsProfile(lat, lon) {
+function computePhysicsDemoProfile(lat, lon, surface) {
+  // Transparent physics-shaped DEMO curve anchored to fetched SST.
+  // Mixed-layer depth here is an estimate from latitude only, labelled as such.
   const absLat = Math.abs(lat);
-  const sst = Math.max(1.5, Math.min(32.0, 30.5 - absLat * 0.42 + Math.sin(lon * 0.05) * 1.2));
-  const ssh = 0.12 + Math.cos(lat * 0.1) * 0.15;
-  const mld = 25 + Math.abs(lat) * 0.6;
-  
-  const depths = [
-    0.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 
-    60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0, 
-    250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 600.0, 700.0, 800.0, 900.0, 
-    1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1500.0, 1600.0, 1750.0, 1900.0, 2000.0
-  ];
-
+  const sst = surface.sst;
+  const ssh = surface.ssh ?? 0;
+  const mldEstimate = Math.round((25 + absLat * 0.6) * 10) / 10;
+  const depths = [0.5,5,10,15,20,25,30,35,40,50,60,70,80,90,100,125,150,175,200,225,250,300,350,400,450,500,600,700,800,900,1000,1100,1200,1300,1400,1500,1600,1750,1900,2000];
   const abyssal = 1.5 + 2.0 * Math.exp(-absLat / 30.0);
-  const z_thermo = Math.max(35, Math.min(260, mld + ssh * 40));
-  const gamma = 0.015 + 0.010 * Math.max(0, Math.cos((lat * Math.PI) / 180));
-
-  let tchp = 0;
-  let d26 = 0;
-  let prevD = 0;
-
+  const zThermo = Math.max(35, Math.min(260, mldEstimate + ssh * 40));
+  const gamma = 0.015 + 0.010 * Math.max(0, Math.cos(lat * Math.PI / 180));
+  let tchp = 0, d26 = 0, prevD = 0;
   const profile = depths.map(z => {
-    const decay = 1.0 / (1.0 + Math.exp(gamma * (z - z_thermo)));
-    let t = z <= mld ? sst - 0.005 * z : abyssal + (sst - abyssal) * decay;
+    const decay = 1.0 / (1.0 + Math.exp(gamma * (z - zThermo)));
+    let t = z <= mldEstimate ? sst - 0.005 * z : abyssal + (sst - abyssal) * decay;
     t = Math.max(abyssal - 0.2, Math.min(sst + 0.2, t));
-    const argo = t + (Math.random() - 0.5) * 0.35;
-    
     const dz = z - prevD;
-    if (t >= 26.0) {
-      tchp += 1025.0 * 3985.0 * (t - 26.0) * dz;
-      d26 = z;
-    }
+    if (t >= 26.0) { tchp += 1025.0 * 3985.0 * (t - 26.0) * dz; d26 = z; }
     prevD = z;
-
-    return {
-      depth: z,
-      temperature: parseFloat(t.toFixed(3)),
-      argo_ground_truth: parseFloat(argo.toFixed(3)),
-      uncertainty_sigma: parseFloat((0.08 + 0.00015 * z).toFixed(3))
-    };
+    return { depth: z, temperature: Math.round(t * 1000) / 1000,
+             envelope_sigma: Math.round((0.3 + 0.001 * z) * 1000) / 1000 };
   });
-
-  const tchp_kj = tchp / 1e7;
-  const absLatVal = Math.abs(lat);
-  let baseWind = 6.4 + 2.1 * Math.sin((absLatVal * 7.5 * Math.PI) / 180);
-  if (absLatVal >= 35.0) {
-    baseWind = 7.5 + 4.8 * Math.sin(((absLatVal - 35.0) * 2.2 * Math.PI) / 180);
-  } else if (absLatVal >= 18.0) {
-    baseWind = 5.2 + 1.8 * Math.cos(((absLatVal - 18.0) * 5.0 * Math.PI) / 180);
-  }
-  const lonWave = 1.2 * Math.sin(((lon * 2.8 + lat * 1.5) * Math.PI) / 180) + 0.6 * Math.cos(((lon * 4.2 - lat * 0.8) * Math.PI) / 180);
-  const wind_speed = parseFloat(Math.max(2.5, Math.min(24.0, baseWind + lonWave)).toFixed(2));
-
-  let risk = "LOW / SAFE (Minimal Cyclone Genesis Potential)";
-  let color = "#10b981";
-  if (tchp_kj > 80 && wind_speed > 15.0) {
-    risk = "CRITICAL (Severe Cyclone Genesis & Rapid Intensification Alert)";
-    color = "#ef4444";
-  } else if (tchp_kj > 60 && wind_speed > 12.0) {
-    risk = "HIGH (Conducive to Severe Cyclonic Storms)";
-    color = "#f97316";
-  } else if (tchp_kj > 40 || (tchp_kj > 25 && wind_speed > 10.0)) {
-    risk = "MODERATE (Supports Tropical Depression / Vortex Formation)";
-    color = "#eab308";
-  }
-
+  const tchpKj = tchp / 1e7;
+  let risk = "LOW (demo profile)", color = "#10b981";
+  if (tchpKj > 80) { risk = "HIGH heat content (demo profile, not a forecast)"; color = "#ef4444"; }
+  else if (tchpKj > 40) { risk = "MODERATE heat content (demo profile)"; color = "#eab308"; }
   return {
-    metadata: {
-      latitude: lat,
-      longitude: lon,
-      date: "2026-06-23",
-      data_source: "Procedural ResU-Net Physics Engine",
-      model_architecture: "ResU-Net (40 Channels)",
-      inference_time_ms: 12.4
-    },
-    surface_metrics: {
-      sst_celsius: parseFloat(sst.toFixed(2)),
-      ssh_meters: parseFloat(ssh.toFixed(3)),
-      salinity_psu: 34.8,
-      mixed_layer_depth_m: parseFloat(mld.toFixed(1)),
-      significant_wave_height_m: 1.85,
-      wave_period_s: 6.8,
-      surface_wind_speed_ms: wind_speed
-    },
-    ocean_dynamics: {
-      tchp_kj_cm2: parseFloat(tchp_kj.toFixed(2)),
-      d26_isotherm_depth_m: parseFloat(d26.toFixed(1)),
-      cyclone_intensification_risk: risk,
-      risk_color: color,
-      marine_heatwave_status: sst > 29 ? "Category II (Strong)" : "Normal"
-    },
+    metadata: { latitude: lat, longitude: lon, date: state.date, fetched_time_utc: surface.time,
+      grid_latitude: surface.gridLat, grid_longitude: surface.gridLon,
+      data_source: "Open-Meteo Marine API (DWD / Open-Meteo), no API key",
+      method: "Physics-based demo profile anchored to fetched SST; NOT ResU-Net inference",
+      validation: "Pending comparison against real Argo profiles; no RMSE claimed" },
+    surface_metrics: { sst_celsius: Math.round(sst * 100) / 100,
+      ssh_meters: surface.ssh === null ? null : Math.round(surface.ssh * 1000) / 1000,
+      ocean_current_kmh: surface.currentKmh, current_direction_deg: surface.currentDir,
+      mixed_layer_depth_estimate_m: mldEstimate,
+      significant_wave_height_m: surface.waveHeight, wave_period_s: surface.wavePeriod },
+    ocean_dynamics: { tchp_kj_cm2: Math.round(tchpKj * 100) / 100, d26_isotherm_depth_m: d26,
+      cyclone_intensification_risk: risk, risk_color: color,
+      marine_heatwave_status: "Not assessed (needs climatology baseline)" },
     vertical_profile: profile
   };
 }
@@ -498,11 +459,11 @@ function updateUI(data) {
   const od = data.ocean_dynamics;
 
   document.getElementById('telSST').innerText = `${sm.sst_celsius} °C`;
-  document.getElementById('telSSH').innerText = `${sm.ssh_meters > 0 ? '+' : ''}${sm.ssh_meters} m`;
-  document.getElementById('telMLD').innerText = `${sm.mixed_layer_depth_m} m`;
-  document.getElementById('telWave').innerText = `${sm.significant_wave_height_m} m`;
-  document.getElementById('telWind').innerText = `${sm.surface_wind_speed_ms} m/s`;
-  document.getElementById('telSal').innerText = `${sm.salinity_psu} PSU`;
+  document.getElementById('telSSH').innerText = sm.ssh_meters === null ? 'n/a' : `${sm.ssh_meters > 0 ? '+' : ''}${sm.ssh_meters} m`;
+  document.getElementById('telMLD').innerText = sm.ocean_current_kmh === null ? 'n/a' : `${sm.ocean_current_kmh} km/h`;
+  document.getElementById('telWave').innerText = sm.significant_wave_height_m === null ? 'n/a' : `${sm.significant_wave_height_m} m`;
+  document.getElementById('telWind').innerText = sm.wave_period_s === null ? 'n/a' : `${sm.wave_period_s} s`;
+  document.getElementById('telSal').innerText = sm.current_direction_deg === null ? 'n/a' : `${Math.round(sm.current_direction_deg)} °`;
 
   document.getElementById('hazardBadge').innerText = od.cyclone_intensification_risk.split(' ')[0];
   document.getElementById('hazardBadge').style.color = od.risk_color;
@@ -511,7 +472,7 @@ function updateUI(data) {
   document.getElementById('d26Value').innerHTML = `${od.d26_isotherm_depth_m} <small>m</small>`;
   const hazardWindEl = document.getElementById('hazardWindValue');
   if (hazardWindEl) {
-    hazardWindEl.innerHTML = `${sm.surface_wind_speed_ms} <small>m/s</small>`;
+    hazardWindEl.innerHTML = sm.ocean_current_kmh === null ? 'n/a' : `${sm.ocean_current_kmh} <small>km/h</small>`;
   }
   document.getElementById('mhwValue').innerText = od.marine_heatwave_status;
   
@@ -645,14 +606,14 @@ function renderThermoclinePlot(profile) {
     ctx.fillStyle = 'rgba(0, 210, 255, 0.12)';
     ctx.beginPath();
     profile.forEach((p, i) => {
-      const x = xCoord(p.temperature + p.uncertainty_sigma);
+      const x = xCoord(p.temperature + p.envelope_sigma);
       const y = yCoord(p.depth);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     for (let i = profile.length - 1; i >= 0; i--) {
       const p = profile[i];
-      const x = xCoord(p.temperature - p.uncertainty_sigma);
+      const x = xCoord(p.temperature - p.envelope_sigma);
       const y = yCoord(p.depth);
       ctx.lineTo(x, y);
     }
@@ -675,24 +636,7 @@ function renderThermoclinePlot(profile) {
     ctx.closePath();
     ctx.fill();
 
-    // 5. Argo Float Benchmark Diamonds
-    ctx.strokeStyle = '#ff416c';
-    ctx.fillStyle = 'rgba(255, 65, 108, 0.3)';
-    ctx.lineWidth = 1.8;
-    profile.forEach(p => {
-      const x = xCoord(p.argo_ground_truth);
-      const y = yCoord(p.depth);
-      ctx.beginPath();
-      ctx.moveTo(x, y - 4);
-      ctx.lineTo(x + 4, y);
-      ctx.lineTo(x, y + 4);
-      ctx.lineTo(x - 4, y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    });
-
-    // 6. ResU-Net AI Reconstructed Curve
+    // 5. Physics-based demo profile curve
     ctx.strokeStyle = '#00d2ff';
     ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
@@ -748,27 +692,11 @@ function renderThermoclinePlot(profile) {
     ctx.fillStyle = '#f1f5f9';
     ctx.font = "600 11px 'Inter', sans-serif";
     ctx.textAlign = 'left';
-    ctx.fillText("ResU-Net AI Reconstructed", margin.left + 20, legY);
-
-    // Argo
-    ctx.strokeStyle = '#ff416c';
-    ctx.fillStyle = 'rgba(255, 65, 108, 0.3)';
-    ctx.beginPath();
-    ctx.moveTo(margin.left + 200, legY - 4);
-    ctx.lineTo(margin.left + 204, legY);
-    ctx.lineTo(margin.left + 200, legY + 4);
-    ctx.lineTo(margin.left + 196, legY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillText("In-Situ Argo Float Benchmark", margin.left + 212, legY);
-
-    // Uncertainty
+ctx.fillText("Physics-based demo profile", margin.left + 20, legY);
     ctx.fillStyle = 'rgba(0, 210, 255, 0.25)';
-    ctx.fillRect(margin.left + 400, legY - 5, 14, 8);
+    ctx.fillRect(margin.left + 230, legY - 5, 14, 8);
     ctx.fillStyle = '#f1f5f9';
-    ctx.fillText("±1σ AI Uncertainty Envelope", margin.left + 420, legY);
+    ctx.fillText("Illustrative envelope (not validated)", margin.left + 250, legY);
   }
 
   draw();
@@ -804,10 +732,9 @@ function renderThermoclinePlot(profile) {
     tooltip.style.top = `${Math.min(height - 130, my - 30)}px`;
     tooltip.innerHTML = `
       <div style="color:#00d2ff; font-weight:700; margin-bottom:4px;">Depth: ${closest.depth.toFixed(1)} m</div>
-      <div>AI Temp: <b style="color:#38bdf8">${closest.temperature.toFixed(2)} °C</b></div>
-      <div>Argo Truth: <b style="color:#ff416c">${closest.argo_ground_truth.toFixed(2)} °C</b></div>
-      <div>Residual ΔT: <b style="color:#10b981">±${Math.abs(closest.temperature - closest.argo_ground_truth).toFixed(3)} °C</b></div>
-      <div>Confidence: ±${closest.uncertainty_sigma.toFixed(3)} °C</div>
+      <div>Demo temp: <b style="color:#38bdf8">${closest.temperature.toFixed(2)} °C</b></div>
+      <div>Method: physics-shaped curve from fetched SST</div>
+      <div>Illustrative envelope: ±${closest.envelope_sigma.toFixed(2)} °C (not validated)</div>
     `;
   };
 
@@ -1018,7 +945,8 @@ function renderTable(profile) {
   tbody.innerHTML = '';
 
   profile.forEach(p => {
-    const error = Math.abs(p.temperature - p.argo_ground_truth).toFixed(3);
+    const sstRef = state.currentProfileData ? state.currentProfileData.surface_metrics.sst_celsius : p.temperature;
+    const delta = (p.temperature - sstRef).toFixed(2);
     
     let zoneTag = '<span class="zone-tag zone-abyss">Abyssal (Deep)</span>';
     if (p.depth <= 50) zoneTag = '<span class="zone-tag zone-mixed">Mixed Layer</span>';
@@ -1029,9 +957,9 @@ function renderTable(profile) {
     tr.innerHTML = `
       <td><strong>${p.depth.toFixed(1)} m</strong></td>
       <td style="color: #00d2ff; font-weight: 700;">${p.temperature.toFixed(2)} °C</td>
-      <td>${p.argo_ground_truth.toFixed(2)} °C</td>
-      <td style="color: ${error < 0.25 ? '#10b981' : '#f59e0b'};">±${error} °C</td>
-      <td>±${p.uncertainty_sigma.toFixed(3)} °C</td>
+      <td>${delta} °C</td>
+      <td>Physics demo</td>
+      <td>±${p.envelope_sigma.toFixed(3)} °C</td>
       <td>${zoneTag}</td>
     `;
     tbody.appendChild(tr);
@@ -1051,10 +979,6 @@ function renderSummary(data) {
   const profile = data.vertical_profile || [];
 
   // Calculate analytical statistics across 40 depth levels
-  const errors = profile.map(p => Math.abs(p.temperature - p.argo_ground_truth));
-  const mae = errors.length ? (errors.reduce((a, b) => a + b, 0) / errors.length).toFixed(3) : "0.000";
-  const rmse = errors.length ? Math.sqrt(errors.reduce((a, b) => a + b * b, 0) / errors.length).toFixed(3) : "0.000";
-  const maxErr = errors.length ? Math.max(...errors).toFixed(3) : "0.000";
   
   const temps = profile.map(p => p.temperature);
   const minTemp = temps.length ? Math.min(...temps).toFixed(2) : "--";
@@ -1071,10 +995,10 @@ function renderSummary(data) {
     <div class="summary-header-card">
       <div class="summary-title-group">
         <h4><i data-lucide="shield-check" style="color:#00f2fe;"></i> Subsurface Thermal Report</h4>
-        <p>Real-time reconstruction validated across 40 vertical levels (0–2000m)</p>
+        <p>Demo profile across 40 depth levels (0–2000m), anchored to fetched SST</p>
       </div>
       <div class="summary-actions-group">
-        <span class="validation-pass-pill"><i data-lucide="check-check"></i> CF-1.8 Ready</span>
+        <span class="validation-pass-pill"><i data-lucide="check-check"></i> Demo — not validated</span>
         <button id="summaryExportCsvBtn" class="btn-secondary" style="padding: 7px 14px; font-size: 0.8rem;">
           <i data-lucide="file-spreadsheet"></i> CSV Table
         </button>
@@ -1091,34 +1015,34 @@ function renderSummary(data) {
         <div>
           <strong style="color: #38bdf8; font-size: 0.92rem;">${latStr}, ${lonStr}</strong>
           <div style="font-size: 0.76rem; color: #94a3b8;">
-            Observation Epoch: <b>${meta.date || state.date}</b> &bull; Zero Missing Layers
+            Date: <b>${meta.date || state.date}</b> &bull; Fetched: <b>${meta.fetched_time_utc || "--"} UTC</b>
           </div>
         </div>
       </div>
-      <span class="live-pulse-badge">LIVE RECONSTRUCTION</span>
+      <span class="live-pulse-badge">REAL SURFACE DATA + DEMO PROFILE</span>
     </div>
 
     <!-- 4 High-Tech Visual Telemetry Cards -->
     <div class="summary-grid">
       <!-- Card 1: Boundary & Atmospheric Forcing -->
       <div class="summary-card">
-        <div class="summary-card-title"><i data-lucide="radio"></i> Sea Surface Boundary Forcing</div>
+        <div class="summary-card-title"><i data-lucide="radio"></i> Fetched Surface Data (Open-Meteo)</div>
         <div class="summary-stat-list">
           <div class="summary-stat-row">
             <span class="summary-stat-label">Sea Surface Temp (SST):</span>
             <span class="summary-stat-val" style="color: #00f2fe;">${sm.sst_celsius} °C</span>
           </div>
           <div class="summary-stat-row">
-            <span class="summary-stat-label">Sea Level Anomaly (SSH):</span>
+            <span class="summary-stat-label">Sea Level Height:</span>
             <span class="summary-stat-val">${sm.ssh_meters > 0 ? '+' : ''}${sm.ssh_meters} m</span>
           </div>
           <div class="summary-stat-row">
-            <span class="summary-stat-label">Salinity Concentration:</span>
-            <span class="summary-stat-val">${sm.salinity_psu} PSU</span>
+            <span class="summary-stat-label">Ocean Current:</span>
+            <span class="summary-stat-val">${sm.ocean_current_kmh === null ? 'n/a' : sm.ocean_current_kmh + ' km/h'}</span>
           </div>
           <div class="summary-stat-row">
-            <span class="summary-stat-label">Wind Velocity & Wave:</span>
-            <span class="summary-stat-val">${sm.surface_wind_speed_ms} m/s &bull; ${sm.significant_wave_height_m} m</span>
+            <span class="summary-stat-label">Wave Height & Period:</span>
+            <span class="summary-stat-val">${sm.significant_wave_height_m === null ? 'n/a' : sm.significant_wave_height_m + ' m'} &bull; ${sm.wave_period_s === null ? 'n/a' : sm.wave_period_s + ' s'}</span>
           </div>
         </div>
       </div>
@@ -1136,8 +1060,8 @@ function renderSummary(data) {
             <span class="summary-stat-val">${od.d26_isotherm_depth_m} m</span>
           </div>
           <div class="summary-stat-row">
-            <span class="summary-stat-label">Mixed Layer Depth (MLD):</span>
-            <span class="summary-stat-val">${sm.mixed_layer_depth_m} m</span>
+            <span class="summary-stat-label">Mixed Layer Depth (estimate):</span>
+            <span class="summary-stat-val">${sm.mixed_layer_depth_estimate_m} m</span>
           </div>
           <div class="summary-stat-row">
             <span class="summary-stat-label">Hazard Potential Rating:</span>
@@ -1169,26 +1093,14 @@ function renderSummary(data) {
         </div>
       </div>
 
-      <!-- Card 4: Model Validation vs In-Situ Argo -->
+      <!-- Card 4: Data source & validation status -->
       <div class="summary-card">
-        <div class="summary-card-title"><i data-lucide="cpu"></i> AI vs In-Situ Argo Float Accuracy</div>
+        <div class="summary-card-title"><i data-lucide="cpu"></i> Data Source &amp; Validation</div>
         <div class="summary-stat-list">
-          <div class="summary-stat-row">
-            <span class="summary-stat-label">Mean Absolute Error (MAE):</span>
-            <span class="summary-stat-val" style="color: #10b981;">±${mae} °C</span>
-          </div>
-          <div class="summary-stat-row">
-            <span class="summary-stat-label">Root Mean Square Error (RMSE):</span>
-            <span class="summary-stat-val" style="color: #10b981;">±${rmse} °C</span>
-          </div>
-          <div class="summary-stat-row">
-            <span class="summary-stat-label">Max Vertical Residual:</span>
-            <span class="summary-stat-val">±${maxErr} °C</span>
-          </div>
-          <div class="summary-stat-row">
-            <span class="summary-stat-label">Inference Processing Latency:</span>
-            <span class="summary-stat-val" style="color: #38bdf8;">${meta.inference_time_ms || 14.8} ms</span>
-          </div>
+          <div class="summary-stat-row"><span class="summary-stat-label">Surface data:</span><span class="summary-stat-val">Open-Meteo Marine (DWD)</span></div>
+          <div class="summary-stat-row"><span class="summary-stat-label">Method:</span><span class="summary-stat-val">Physics demo, not ResU-Net</span></div>
+          <div class="summary-stat-row"><span class="summary-stat-label">Argo validation:</span><span class="summary-stat-val" style="color:#f59e0b;">Pending — no RMSE claimed</span></div>
+          <div class="summary-stat-row"><span class="summary-stat-label">Grid cell:</span><span class="summary-stat-val">${meta.grid_latitude ?? '--'}, ${meta.grid_longitude ?? '--'}</span></div>
         </div>
       </div>
     </div>
@@ -1231,6 +1143,8 @@ function bindEvents() {
 
   document.getElementById('latInput').addEventListener('change', (e) => {
     const newLat = parseFloat(e.target.value);
+    const err = validateCoords(newLat, state.lon);
+    if (err) { showBanner("Invalid latitude", err); e.target.value = state.lat; return; }
     if (isPointOnLand(newLat, state.lon)) {
       showLandWarning(newLat, state.lon);
       e.target.value = state.lat;
@@ -1246,6 +1160,8 @@ function bindEvents() {
 
   document.getElementById('lonInput').addEventListener('change', (e) => {
     let newLon = parseFloat(e.target.value);
+    const err = validateCoords(state.lat, newLon);
+    if (err) { showBanner("Invalid longitude", err); e.target.value = state.lon; return; }
     while (newLon > 180) newLon -= 360;
     while (newLon < -180) newLon += 360;
     newLon = parseFloat(newLon.toFixed(2));
@@ -1259,6 +1175,13 @@ function bindEvents() {
     if (marker) marker.setLatLng([state.lat, state.lon]);
     if (map) map.panTo([state.lat, state.lon]);
     updateCoordinates(state.lat, state.lon);
+    executeInference();
+  });
+
+  document.getElementById('dateInput').addEventListener('change', (e) => {
+    if (!e.target.value) { showBanner("Invalid date", "Pick a date within the last 92 days to +7 days."); e.target.value = state.date; return; }
+    state.date = e.target.value;
+    fetchSSTGrid();
     executeInference();
   });
 
@@ -1302,106 +1225,26 @@ function bindEvents() {
     });
   });
 
-  document.getElementById('exportCsvBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('exportCsvBtn');
-    const origHtml = btn.innerHTML;
-    btn.innerHTML = `<i data-lucide="loader-2" class="spin"></i> Exporting...`;
-    if (window.lucide) lucide.createIcons();
-
-    const filename = `samudra_drishti_profile_${state.lat}_${state.lon}.csv`;
-    const exportUrl = `${API_BASE}/export/csv?lat=${state.lat}&lon=${state.lon}`;
-
-    try {
-      // 1. Try fetching via API
-      const resp = await fetch(exportUrl);
-      if (resp.ok) {
-        const blob = await resp.blob();
-        downloadBlob(blob, filename);
-        return;
-      }
-      throw new Error(`Server returned HTTP ${resp.status}`);
-    } catch (err) {
-      console.warn("Backend CSV export direct fetch failed, trying local synthesis:", err);
-      try {
-        // 2. Synthesize CSV directly from profile data
-        const data = state.currentProfileData || computeLocalPhysicsProfile(state.lat, state.lon);
-        const csvContent = generateClientCSV(data);
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        downloadBlob(blob, filename);
-      } catch (localErr) {
-        // 3. Fallback to direct anchor navigation
-        console.warn("Local CSV generation failed, triggering browser navigation:", localErr);
-        window.location.href = exportUrl;
-      }
-    } finally {
-      setTimeout(() => {
-        btn.innerHTML = origHtml;
-        if (window.lucide) lucide.createIcons();
-      }, 500);
-    }
+  document.getElementById('exportCsvBtn').addEventListener('click', () => {
+    if (!state.currentProfileData) { showBanner("Nothing to export", "Fetch surface data first."); return; }
+    const blob = new Blob([generateClientCSV(state.currentProfileData)], { type: 'text/csv;charset=utf-8;' });
+    downloadBlob(blob, `samudra_drishti_demo_profile_${state.lat}_${state.lon}_${state.date}.csv`);
   });
-
-  document.getElementById('exportNcBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('exportNcBtn');
-    const origHtml = btn.innerHTML;
-    btn.innerHTML = `<i data-lucide="loader-2" class="spin"></i> Exporting...`;
-    if (window.lucide) lucide.createIcons();
-
-    const filename = `samudra_drishti_profile_${state.lat}_${state.lon}.nc`;
-    const exportUrl = `${API_BASE}/export/netcdf?lat=${encodeURIComponent(state.lat)}&lon=${encodeURIComponent(state.lon)}&date=${encodeURIComponent(state.date || '2026-06-23')}`;
-
-    try {
-      // 1. First attempt: fetch binary response blob from backend
-      const resp = await fetch(exportUrl, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/x-netcdf, application/octet-stream, */*'
-        }
-      });
-
-      if (resp.ok) {
-        const blobData = await resp.blob();
-        if (blobData && blobData.size > 0) {
-          const ncBlob = new Blob([blobData], { type: 'application/x-netcdf' });
-          downloadBlob(ncBlob, filename, 'application/x-netcdf');
-          return;
-        }
-      }
-      throw new Error(`Backend fetch unsuccessful (status: ${resp ? resp.status : 'network error'})`);
-    } catch (err) {
-      console.warn("Backend NetCDF endpoint unavailable or dropped, generating valid NetCDF binary in-browser:", err);
-      try {
-        // 2. Second attempt: Client-side valid NetCDF-3 Classic binary synthesizer
-        const data = state.currentProfileData || computeLocalPhysicsProfile(state.lat, state.lon);
-        const ncBytes = generateClientNetCDF(data, state.lat, state.lon);
-        const ncBlob = new Blob([ncBytes], { type: 'application/x-netcdf' });
-        downloadBlob(ncBlob, filename, 'application/x-netcdf');
-        return;
-      } catch (synthErr) {
-        console.warn("Client NetCDF synthesis failed, falling back to direct navigation:", synthErr);
-        // 3. Third attempt: Direct browser URL download trigger
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = exportUrl;
-        a.setAttribute('download', filename);
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => {
-          if (a.parentNode) a.parentNode.removeChild(a);
-        }, 1000);
-      }
-    } finally {
-      setTimeout(() => {
-        btn.innerHTML = origHtml;
-        if (window.lucide) lucide.createIcons();
-      }, 500);
-    }
+  document.getElementById('exportNcBtn').addEventListener('click', () => {
+    if (!state.currentProfileData) { showBanner("Nothing to export", "Fetch surface data first."); return; }
+    const ncBytes = generateClientNetCDF(state.currentProfileData, state.lat, state.lon);
+    downloadBlob(new Blob([ncBytes], { type: 'application/x-netcdf' }),
+      `samudra_drishti_demo_profile_${state.lat}_${state.lon}_${state.date}.nc`, 'application/x-netcdf');
   });
 
   const modal = document.getElementById('docsModal');
   document.getElementById('openDocsBtn').addEventListener('click', (e) => {
     e.preventDefault();
     modal.classList.add('active');
+    document.getElementById('closeDocsBtn').focus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') modal.classList.remove('active');
   });
 
   document.getElementById('closeDocsBtn').addEventListener('click', () => {
@@ -1432,19 +1275,19 @@ function generateClientCSV(data) {
 
   let csv = `# Samudra Drishti Subsurface Profile Export (MoES SIH26066)\n`;
   csv += `# Latitude: ${meta.latitude ?? state.lat}, Longitude: ${meta.longitude ?? state.lon}\n`;
-  csv += `# SST: ${sm.sst_celsius ?? '--'} C, SSH: ${sm.ssh_meters ?? '--'} m\n`;
+  csv += `# Date: ${meta.date ?? state.date}, fetched ${meta.fetched_time_utc ?? '--'} UTC\n# SST: ${sm.sst_celsius ?? '--'} C, sea level height: ${sm.ssh_meters ?? 'n/a'} m\n`;
   csv += `# TCHP: ${od.tchp_kj_cm2 ?? '--'} kJ/cm^2\n`;
-  csv += `Depth_m,Predicted_Temperature_C,Argo_Benchmark_C,Uncertainty_Sigma_C\n`;
+  csv += `Depth_m,Demo_Profile_Temperature_C,Illustrative_Envelope_Sigma_C\n`;
 
   for (const row of profile) {
-    csv += `${row.depth},${row.temperature},${row.argo_ground_truth},${row.uncertainty_sigma}\n`;
+    csv += `${row.depth},${row.temperature},${row.envelope_sigma}\n`;
   }
   return csv;
 }
 
 /**
  * Pure JavaScript NetCDF-3 Classic (CDF-1) Binary File Generator.
- * Compliant with UCAR NetCDF specification and readable by xarray, netCDF4, Panoply, and Ocean Data View (ODV).
+ * NetCDF-3 classic layout; demo data, not CF-validated.
  */
 function generateClientNetCDF(profileData, lat, lon) {
   const profile = (profileData && profileData.vertical_profile) || [];
@@ -1454,7 +1297,7 @@ function generateClientNetCDF(profileData, lat, lon) {
   for (let i = 0; i < profile.length; i++) {
     depths.push(Number(profile[i].depth != null ? profile[i].depth : 0));
     temps.push(Number(profile[i].temperature != null ? profile[i].temperature : 0));
-    uncs.push(Number(profile[i].uncertainty_sigma != null ? profile[i].uncertainty_sigma : 0));
+    uncs.push(Number(profile[i].envelope_sigma != null ? profile[i].envelope_sigma : 0));
   }
 
   const parts = [];
@@ -1515,13 +1358,13 @@ function generateClientNetCDF(profileData, lat, lon) {
   // 4. gatt_list: global attributes
   writeU32(12); // NC_ATTRIBUTE tag
   writeU32(4);  // 4 global attributes
-  writeCharAttr('title', 'Samudra Drishti 3D Subsurface Profile');
-  writeCharAttr('institution', 'Ministry of Earth Sciences (MoES) - SIH26066');
-  writeCharAttr('model', 'Channel-to-Depth ResU-Net AI');
-  writeCharAttr('conventions', 'CF-1.8');
+  writeCharAttr('title', 'Samudra Drishti demo subsurface profile (not validated)');
+  writeCharAttr('institution', 'Student prototype for MoES SIH26066');
+  writeCharAttr('method', 'Physics-shaped demo curve anchored to Open-Meteo SST; not ResU-Net');
+  writeCharAttr('source', 'Open-Meteo Marine API (DWD / Open-Meteo)');
 
   // 5. var_list: 3 variables (depth, thetao, uncertainty)
-  const varNames = ['depth', 'thetao', 'uncertainty'];
+  const varNames = ['depth', 'thetao_demo', 'envelope'];
   const varUnits = ['m', 'degrees_C', 'degrees_C'];
   const varArrays = [depths, temps, uncs];
   const nVars = 3;
